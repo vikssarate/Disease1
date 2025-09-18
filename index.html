@@ -1,0 +1,703 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>Subjects → Topics → Chunks — Notes (KV + IndexedDB)</title>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<style>
+:root{--bg:#0f1220;--card:#181c2f;--ink:#eef1ff;--muted:#9aa3c7;--line:#2a3052;--ok:#7bd88f;--bad:#ff7575;--accent:#6ca8ff}
+*{box-sizing:border-box} html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,"Helvetica Neue",Arial}
+.wrap{max-width:1200px;margin:0 auto;padding:12px}
+h1{font-size:18px;margin:0 0 12px}
+.tag{display:inline-block;font-size:12px;background:#0b1128;border:1px solid var(--line);padding:2px 8px;border-radius:10px;margin-left:8px}
+.app{display:grid;grid-template-columns:420px 1fr;gap:16px} @media(max-width:960px){.app{grid-template-columns:1fr}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+input[type=text],input[type=url]{width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:#0b1020;color:var(--ink)}
+button{padding:10px 14px;border:0;border-radius:14px;background:var(--accent);color:#081225;font-weight:600;cursor:pointer}
+button.ghost{background:#232a48;color:var(--ink)} button.warn{background:var(--bad);color:#200} button.slim{padding:6px 10px;border-radius:10px}
+hr{border:0;border-top:1px dashed var(--line);margin:12px 0}
+.subject{border:1px dashed var(--line);border-radius:12px;padding:12px;margin:10px 0}
+.subject>header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.subject h2{margin:0;font-size:18px}
+.subject.collapsed .subject-body{display:none}
+.topic{border:1px dashed var(--line);border-radius:12px;padding:10px;margin:10px 0}
+.topic>header{display:flex;align-items:center;justify-content:space-between}
+.topic h3{margin:0;font-size:16px;cursor:pointer}
+.topic.collapsed .chunks{display:none}
+.chunks{margin:8px 0 0 0;display:flex;gap:6px;flex-wrap:wrap}
+.chunk-pill{background:#0e1330;border:1px solid var(--line);padding:6px 10px;border-radius:10px;cursor:pointer}
+.details header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.section{margin-top:8px}
+.scroll-x{display:flex;gap:10px;overflow-x:auto;padding-bottom:8px}
+.card{border:1px solid var(--line);border-radius:12px;padding:8px;background:#0f1530;min-width:220px}
+.card img.preview{display:block;max-height:160px;border-radius:8px;cursor:zoom-in}
+.card .thumbs{display:flex;gap:6px;overflow-x:auto;margin-top:6px}
+.card .thumbs img{height:44px;border-radius:6px;border:1px solid var(--line);cursor:pointer}
+.small{font-size:12px;color:var(--muted)}
+input[type=file]{display:none}
+.filelabel{display:inline-block;padding:10px 14px;border-radius:14px;background:var(--ok);color:#102b18;font-weight:700;cursor:pointer}
+a.link{color:#8fb5ff;text-decoration:none}
+.iconbtn{background:#232a48;color:var(--ink);border-radius:10px;padding:6px 10px}
+.icon{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+
+/* Lightbox */
+.lightbox{position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; z-index:9999}
+.lightbox.show{display:block}
+.lightbox-close{
+  position:fixed; top:10px; right:10px; background:#fff; border:0; border-radius:999px;
+  width:36px; height:36px; font-weight:900; cursor:pointer; z-index:10001;
+}
+.lightbox .viewport{
+  position:absolute; inset:0; overflow:auto; -webkit-overflow-scrolling:touch;
+  padding:16px; touch-action:auto; z-index:10000;
+}
+.lightbox .stack{display:flex; flex-direction:column; gap:12px; transform-origin:top left}
+.lightbox .stack img{max-width:95vw; height:auto; display:block; border-radius:8px}
+.lightbox.zoomed .stack{ transform:scale(var(--z,1)); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>
+    Subjects → Topics → Chunks — Notes (KV + IndexedDB)
+    <span id="dbStatus" class="tag">DB: starting…</span>
+  </h1>
+
+  <div class="app">
+    <!-- LEFT -->
+    <div class="panel" id="tree">
+      <div class="row">
+        <input id="newSubject" type="text" placeholder="New subject name"/>
+        <button id="addSubject">+ Subject</button>
+      </div>
+      <div id="subjects"></div>
+    </div>
+
+    <!-- RIGHT -->
+    <div class="panel details">
+      <header>
+        <div>
+          <div class="tag" id="scopeTag">Nothing selected</div>
+          <h2 id="detailTitle" style="margin:.3rem 0 0 0"></h2>
+        </div>
+        <div class="row" id="renameDeleteBtns" style="display:none">
+          <button class="ghost slim" id="renameBtn">Rename</button>
+          <button class="warn slim" id="deleteBtn">Delete</button>
+        </div>
+      </header>
+
+      <div id="detailBody" style="display:none">
+        <div class="section">
+          <h3>Image notes</h3>
+          <div class="row">
+            <label class="filelabel" for="imgInput">+ Add images</label>
+            <input id="imgInput" type="file" accept="image/*" multiple/>
+            <span class="small">Images are stored privately in IndexedDB (KV)</span>
+          </div>
+          <div id="imageList" class="scroll-x"></div>
+        </div>
+        <hr/>
+        <div class="section">
+          <h3>PDF links</h3>
+          <div class="row">
+            <input id="pdfTitle" type="text" placeholder="PDF title (e.g., Syllabus page)"/>
+            <input id="pdfUrl" type="url" placeholder="https://...pdf"/>
+            <button id="addPdf">+ Link</button>
+          </div>
+          <div id="pdfList"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Lightbox -->
+<div id="lightbox" class="lightbox" aria-hidden="true">
+  <button class="lightbox-close" aria-label="Close">×</button>
+  <div class="viewport"><div class="stack" id="lbStack"></div></div>
+</div>
+
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(()=>{});
+}
+</script>
+
+<script type="module">
+(async ()=>{
+  /* ------------ tiny utils ------------ */
+  const esc = s => (s??'').replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#039;"}[m]));
+  const statusEl = document.getElementById('dbStatus');
+  const setStatus = (t, ok=true)=>{ statusEl.textContent=t; statusEl.style.borderColor = ok?'var(--line)':'var(--bad)'; };
+
+  /* ------------ IndexedDB (KV) ------------ */
+  // New DB name so it never collides with your previous app
+  const DB_NAME = 'study-notes-kvapp-v1';
+  const DB_VER  = 1;
+  const STORES = {
+    subjects: {keyPath:'id', autoIncrement:true},
+    topics:   {keyPath:'id', autoIncrement:true, indexes:[['by_subject','subject_id',{unique:false}]]},
+    chunks:   {keyPath:'id', autoIncrement:true, indexes:[['by_topic','topic_id',{unique:false}]]},
+    notes:    {
+      keyPath:'id', autoIncrement:true,
+      // composite index lets us fetch notes by scope+scope_id+kind efficiently
+      indexes:[['by_scope_kind',['scope','scope_id','kind'],{unique:false}]]
+    },
+    image_pages: {
+      keyPath:'id', autoIncrement:true,
+      indexes:[
+        ['by_note','note_id',{unique:false}],
+        ['by_note_page',['note_id','page'],{unique:true}]
+      ]
+    },
+    images:   {keyPath:'path'} // blob store; key is string path/id
+  };
+
+  function openDB(){
+    return new Promise((resolve,reject)=>{
+      const req = indexedDB.open(DB_NAME, DB_VER);
+      req.onupgradeneeded = ()=>{
+        const db=req.result;
+        for(const [name,def] of Object.entries(STORES)){
+          if(!db.objectStoreNames.contains(name)){
+            const os = db.createObjectStore(name, {keyPath:def.keyPath, autoIncrement:def.autoIncrement||false});
+            (def.indexes||[]).forEach(([n, kp, opts])=> os.createIndex(n, kp, opts||{}));
+          }
+        }
+      };
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror = ()=>reject(req.error);
+    });
+  }
+  const db = await openDB();
+  setStatus('DB: OK (KV IndexedDB)');
+
+  // helpers
+  const txRO = (...stores)=> db.transaction(stores,'readonly');
+  const txRW = (...stores)=> db.transaction(stores,'readwrite');
+
+  const add = (store, value)=> new Promise((res,rej)=>{
+    const req = txRW(store).objectStore(store).add(value);
+    req.onsuccess = ()=>res(req.result); req.onerror=()=>rej(req.error);
+  });
+  const put = (store, value)=> new Promise((res,rej)=>{
+    const req = txRW(store).objectStore(store).put(value);
+    req.onsuccess = ()=>res(req.result); req.onerror=()=>rej(req.error);
+  });
+  const del = (store, key)=> new Promise((res,rej)=>{
+    const req = txRW(store).objectStore(store).delete(key);
+    req.onsuccess = ()=>res(); req.onerror=()=>rej(req.error);
+  });
+  const get = (store, key)=> new Promise((res,rej)=>{
+    const req = txRO(store).objectStore(store).get(key);
+    req.onsuccess = ()=>res(req.result); req.onerror=()=>rej(req.error);
+  });
+  const getAll = (store)=> new Promise((res,rej)=>{
+    const req = txRO(store).objectStore(store).getAll();
+    req.onsuccess = ()=>res(req.result); req.onerror=()=>rej(req.error);
+  });
+  const getAllByIndex = (store, indexName, query)=> new Promise((res,rej)=>{
+    const tx = txRO(store); const os = tx.objectStore(store); const idx = os.index(indexName);
+    const req = idx.getAll(query);
+    req.onsuccess = ()=>res(req.result); req.onerror=()=>rej(req.error);
+  });
+
+  // images blob store
+  const writeBlob = (path, blob)=> new Promise((res,rej)=>{
+    const tx = txRW('images'); const os=tx.objectStore('images');
+    const req = os.put({path, blob});
+    req.onsuccess=()=>res(); req.onerror=()=>rej(req.error);
+  });
+  const readBlob = (path)=> new Promise((res,rej)=>{
+    const tx = txRO('images'); const os=tx.objectStore('images');
+    const req = os.get(path);
+    req.onsuccess=()=>res(req.result?.blob||null); req.onerror=()=>rej(req.error);
+  });
+  const rmBlob = (path)=> new Promise((res,rej)=>{
+    const tx = txRW('images'); const os=tx.objectStore('images');
+    const req = os.delete(path);
+    req.onsuccess=()=>res(); req.onerror=()=>rej(req.error);
+  });
+
+  /* ------------ UI state ------------ */
+  const subjectsEl = document.getElementById('subjects');
+  const details = {
+    scope:null, id:null,
+    titleEl: document.getElementById('detailTitle'),
+    tagEl: document.getElementById('scopeTag'),
+    bodyEl: document.getElementById('detailBody'),
+    buttonsRow: document.getElementById('renameDeleteBtns'),
+    imageList: document.getElementById('imageList'),
+    pdfList: document.getElementById('pdfList')
+  };
+  const escHTML = esc;
+
+  const collapsed = {
+    subjects: new Set(JSON.parse(localStorage.getItem('kv-coll-subjects')||'[]')),
+    topics:   new Set(JSON.parse(localStorage.getItem('kv-coll-topics')||'[]'))
+  };
+  const saveCollapse=()=>{
+    localStorage.setItem('kv-coll-subjects', JSON.stringify([...collapsed.subjects]));
+    localStorage.setItem('kv-coll-topics', JSON.stringify([...collapsed.topics]));
+  };
+
+  function setDetail(scope,id,name){
+    details.scope=scope; details.id=id;
+    details.titleEl.textContent = name || '';
+    details.tagEl.textContent = scope ? `${scope.toUpperCase()} DETAILS` : 'Nothing selected';
+    details.bodyEl.style.display = scope ? '' : 'none';
+    details.buttonsRow.style.display = scope ? '' : 'none';
+    if(scope) loadNotes();
+  }
+
+  /* ------------ Tree rendering ------------ */
+  async function loadTree(){
+    const subs = await getAll('subjects');
+    subs.sort((a,b)=>a.created_at-b.created_at);
+    subjectsEl.innerHTML='';
+    for(const s of subs){
+      const collapsedSubj = collapsed.subjects.has(s.id);
+      const caret = collapsedSubj ? '▸' : '▾';
+      const el=document.createElement('div'); el.className='subject'+(collapsedSubj?' collapsed':''); el.dataset.sid=s.id;
+      el.innerHTML=`
+        <header>
+          <div class="row">
+            <button class="iconbtn slim" data-act="toggle-subj" data-id="${s.id}"><span class="icon">${caret}</span></button>
+            <h2>${escHTML(s.name)}</h2>
+          </div>
+          <div class="row">
+            <button class="ghost slim" data-act="rename-subj" data-id="${s.id}">Rename</button>
+            <button class="warn slim" data-act="del-subj" data-id="${s.id}">Delete</button>
+          </div>
+        </header>
+        <div class="subject-body" id="subject-body-${s.id}">
+          <div class="row">
+            <input id="topic-input-${s.id}" type="text" placeholder="New topic name"/>
+            <button class="slim" data-act="add-topic" data-id="${s.id}">+ Topic</button>
+          </div>
+          <div id="topic-list-${s.id}"></div>
+        </div>`;
+      subjectsEl.appendChild(el);
+      await renderTopics(s.id);
+    }
+  }
+
+  async function renderTopics(subjectId){
+    const list = document.getElementById(`topic-list-${subjectId}`); if(!list) return;
+    const topics = await getAllByIndex('topics','by_subject', IDBKeyRange.only(subjectId));
+    topics.sort((a,b)=>a.created_at-b.created_at);
+    // chunk counts:
+    const chunkCounts = {};
+    for(const t of topics){
+      const chunks = await getAllByIndex('chunks','by_topic', IDBKeyRange.only(t.id));
+      chunkCounts[t.id] = chunks.length;
+    }
+    list.innerHTML = topics.map(t=>{
+      const collapsedTopic = collapsed.topics.has(t.id);
+      const caret = collapsedTopic ? '▸' : '▾';
+      return `
+        <div class="topic ${collapsedTopic?'collapsed':''}" data-tid="${t.id}">
+          <header>
+            <div class="row">
+              <button class="iconbtn slim" data-act="toggle-topic" data-id="${t.id}"><span class="icon">${caret}</span></button>
+              <h3 data-act="open-topic" data-id="${t.id}">${escHTML(t.name)} <span class="small">(${chunkCounts[t.id]} chunks)</span></h3>
+            </div>
+            <div class="row">
+              <button class="slim" data-act="add-chunk" data-id="${t.id}">+ Chunk</button>
+              <button class="ghost slim" data-act="rename-topic" data-id="${t.id}">Rename</button>
+              <button class="warn slim" data-act="del-topic" data-id="${t.id}">Delete</button>
+            </div>
+          </header>
+          <div class="chunks" id="chunk-list-${t.id}"></div>
+        </div>`;
+    }).join('');
+    for(const t of topics) await renderChunks(t.id);
+  }
+
+  async function renderChunks(topicId){
+    const list = document.getElementById(`chunk-list-${topicId}`); if(!list) return;
+    const chunks = await getAllByIndex('chunks','by_topic', IDBKeyRange.only(topicId));
+    chunks.sort((a,b)=>a.created_at-b.created_at);
+    list.innerHTML = chunks.map(c=>`
+      <span class="chunk-pill" data-act="open-chunk" data-id="${c.id}">${escHTML(c.name)}</span>
+      <button class="ghost slim" data-act="rename-chunk" data-id="${c.id}">Rename</button>
+      <button class="warn slim" data-act="del-chunk" data-id="${c.id}">Delete</button>
+    `).join('');
+  }
+
+  /* ------------ Left pane actions ------------ */
+  subjectsEl.addEventListener('click', async (e)=>{
+    const el = e.target.closest('button, h3, .chunk-pill'); if(!el) return;
+    const act = el.dataset.act, id = Number(el.dataset.id);
+    try{
+      if(act==='toggle-subj'){
+        const card = el.closest('.subject'); const sid = id;
+        const collapsedNow = card.classList.toggle('collapsed');
+        el.querySelector('.icon').textContent = collapsedNow ? '▸' : '▾';
+        if(collapsedNow) collapsed.subjects.add(sid); else collapsed.subjects.delete(sid);
+        saveCollapse();
+      } else if(act==='toggle-topic'){
+        const card = el.closest('.topic'); const tid = id;
+        const collapsedNow = card.classList.toggle('collapsed');
+        el.querySelector('.icon').textContent = collapsedNow ? '▸' : '▾';
+        if(collapsedNow) collapsed.topics.add(tid); else collapsed.topics.delete(tid);
+        saveCollapse();
+      } else if(act==='add-topic'){
+        const sid=id; const inp=document.getElementById(`topic-input-${sid}`);
+        const name=(inp.value||'').trim(); if(!name) return;
+        await add('topics', {subject_id:sid, name, created_at:Date.now()});
+        inp.value=''; await renderTopics(sid);
+      } else if(act==='rename-subj'){
+        const subj = await get('subjects', id);
+        const name = prompt('Rename subject', subj?.name||''); if(!name) return;
+        subj.name=name; await put('subjects', subj); await loadTree();
+      } else if(act==='del-subj'){
+        if(!confirm('Delete subject and everything under it?')) return;
+        // gather topics, chunks, notes under subject
+        const topics = await getAllByIndex('topics','by_subject', IDBKeyRange.only(id));
+        const topicIds = topics.map(t=>t.id);
+        let chunkIds = [];
+        for(const t of topics){
+          const ch = await getAllByIndex('chunks','by_topic', IDBKeyRange.only(t.id));
+          chunkIds = chunkIds.concat(ch.map(x=>x.id));
+        }
+        // delete image notes + blobs
+        const noteIds = [];
+        for(const t of topics){
+          const tImgs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['topic', t.id, 'image']));
+          noteIds.push(...tImgs.map(n=>n.id));
+        }
+        for(const cid of chunkIds){
+          const cImgs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['chunk', cid, 'image']));
+          noteIds.push(...cImgs.map(n=>n.id));
+        }
+        for(const nid of noteIds) await deleteImageNoteCascade(nid);
+        // delete PDFs
+        for(const t of topics){
+          const tPDFs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['topic', t.id, 'pdf']));
+          for(const r of tPDFs) await del('notes', r.id);
+        }
+        for(const cid of chunkIds){
+          const cPDFs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['chunk', cid, 'pdf']));
+          for(const r of cPDFs) await del('notes', r.id);
+        }
+        // delete chunks, topics, subject
+        for(const cid of chunkIds) await del('chunks', cid);
+        for(const t of topics) await del('topics', t.id);
+        await del('subjects', id);
+        collapsed.subjects.delete(id); saveCollapse();
+        await loadTree(); setDetail(null,null,'');
+      } else if(act==='rename-topic'){
+        const t = (await get('topics', id));
+        const name = prompt('Rename topic', t?.name||''); if(!name) return;
+        t.name=name; await put('topics', t); await renderTopics(t.subject_id);
+        if(details.scope==='topic' && details.id===id) setDetail('topic', id, name);
+      } else if(act==='del-topic'){
+        if(!confirm('Delete topic, its chunks & notes?')) return;
+        const t = await get('topics', id);
+        const chunks = await getAllByIndex('chunks','by_topic', IDBKeyRange.only(id));
+        const noteIds = [];
+        const tImgs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['topic', id, 'image']));
+        noteIds.push(...tImgs.map(n=>n.id));
+        for(const c of chunks){
+          const cImgs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['chunk', c.id, 'image']));
+          noteIds.push(...cImgs.map(n=>n.id));
+        }
+        for(const nid of noteIds) await deleteImageNoteCascade(nid);
+        // PDFs
+        const tPDFs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['topic', id, 'pdf']));
+        for(const r of tPDFs) await del('notes', r.id);
+        for(const c of chunks){
+          const cPDFs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['chunk', c.id, 'pdf']));
+          for(const r of cPDFs) await del('notes', r.id);
+        }
+        for(const c of chunks) await del('chunks', c.id);
+        await del('topics', id);
+        collapsed.topics.delete(id); saveCollapse();
+        await loadTree(); setDetail(null,null,'');
+      } else if(act==='add-chunk'){
+        const topicId=id;
+        const name = prompt('New chunk name'); if(!name) return;
+        await add('chunks', {topic_id:topicId, name, created_at:Date.now()});
+        await renderChunks(topicId);
+      } else if(act==='rename-chunk'){
+        const c = await get('chunks', id);
+        const name = prompt('Rename chunk', c?.name||''); if(!name) return;
+        c.name=name; await put('chunks', c);
+        await renderChunks(c.topic_id);
+        if(details.scope==='chunk' && details.id===id) setDetail('chunk', id, name);
+      } else if(act==='del-chunk'){
+        if(!confirm('Delete this chunk & its notes?')) return;
+        const c = await get('chunks', id);
+        const imgs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['chunk', id, 'image']));
+        for(const r of imgs) await deleteImageNoteCascade(r.id);
+        const pdfs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['chunk', id, 'pdf']));
+        for(const r of pdfs) await del('notes', r.id);
+        await del('chunks', id);
+        await renderChunks(c.topic_id); setDetail(null,null,'');
+      } else if(act==='open-topic'){
+        const t = await get('topics', id);
+        setDetail('topic', id, t?.name||'Topic');
+      } else if(act==='open-chunk'){
+        const c = await get('chunks', id);
+        setDetail('chunk', id, c?.name||'Chunk');
+      }
+    }catch(err){ alert(err.message||err); }
+  });
+
+  /* ------------ Top bar ------------ */
+  async function addSubject(){
+    const name=(document.getElementById('newSubject').value||'').trim(); if(!name) return;
+    await add('subjects', {name, created_at:Date.now()});
+    document.getElementById('newSubject').value=''; loadTree();
+  }
+  document.getElementById('addSubject').addEventListener('click', addSubject);
+  document.getElementById('newSubject').addEventListener('keydown', e=>{ if(e.key==='Enter') addSubject(); });
+
+  // Rename/Delete from details panel
+  document.getElementById('renameBtn').addEventListener('click', async ()=>{
+    if(!details.scope) return;
+    if(details.scope==='topic'){
+      const t=await get('topics', details.id);
+      const name = prompt('Rename topic', t?.name||''); if(!name) return;
+      t.name=name; await put('topics', t); details.titleEl.textContent=name; renderTopics(t.subject_id);
+    }else{
+      const c=await get('chunks', details.id);
+      const name = prompt('Rename chunk', c?.name||''); if(!name) return;
+      c.name=name; await put('chunks', c); details.titleEl.textContent=name; renderChunks(c.topic_id);
+    }
+  });
+  document.getElementById('deleteBtn').addEventListener('click', async ()=>{
+    if(!details.scope) return;
+    if(details.scope==='topic'){
+      const id=details.id;
+      const chunks = await getAllByIndex('chunks','by_topic', IDBKeyRange.only(id));
+      const imgNotes = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['topic', id, 'image']));
+      for(const r of imgNotes) await deleteImageNoteCascade(r.id);
+      const pdfs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['topic', id, 'pdf']));
+      for(const r of pdfs) await del('notes', r.id);
+      for(const c of chunks) await del('chunks', c.id);
+      await del('topics', id);
+    } else {
+      const id=details.id;
+      const imgNotes = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['chunk', id, 'image']));
+      for(const r of imgNotes) await deleteImageNoteCascade(r.id);
+      const pdfs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.only(['chunk', id, 'pdf']));
+      for(const r of pdfs) await del('notes', r.id);
+      await del('chunks', id);
+    }
+    setDetail(null,null,''); loadTree();
+  });
+
+  /* ------------ Notes (images & PDFs) ------------ */
+  const imageList = document.getElementById('imageList');
+  const pdfList   = document.getElementById('pdfList');
+
+  document.getElementById('addPdf').addEventListener('click', async ()=>{
+    if(!details.scope) return;
+    const title=(document.getElementById('pdfTitle').value||'').trim()||'PDF';
+    const url=(document.getElementById('pdfUrl').value||'').trim(); if(!url) return alert('Add a valid URL');
+    await add('notes', {scope:details.scope, scope_id:details.id, kind:'pdf', title, url, created_at:Date.now()});
+    document.getElementById('pdfTitle').value=''; document.getElementById('pdfUrl').value='';
+    loadNotes();
+  });
+
+  document.getElementById('imgInput').addEventListener('change', async (e)=>{
+    if(!details.scope) return;
+    for(const f of [...e.target.files]){
+      const ext=(f.name.split('.').pop()||'png').toLowerCase();
+      const id = crypto.randomUUID();
+      const previewPath=`/images/${details.scope}/${details.id}/${id}.${ext}`;
+      await writeBlob(previewPath, f);
+      const noteId = await add('notes', {scope:details.scope, scope_id:details.id, kind:'image', title:f.name, path:previewPath, created_at:Date.now()});
+      await add('image_pages', {note_id:noteId, page:1, path:previewPath, created_at:Date.now()});
+    }
+    e.target.value=''; loadNotes();
+  });
+
+  async function nextPageNum(noteId){
+    const pages = await getAllByIndex('image_pages','by_note', IDBKeyRange.only(noteId));
+    let max=0; for(const p of pages) if(p.page>max) max=p.page;
+    return max+1;
+  }
+
+  async function deleteImageNoteCascade(noteId){
+    const head = await get('notes', noteId);
+    if(head?.path) await rmBlob(head.path);
+    const pages = await getAllByIndex('image_pages','by_note', IDBKeyRange.only(noteId));
+    for(const p of pages) await rmBlob(p.path), await del('image_pages', p.id);
+    await del('notes', noteId);
+  }
+
+  async function loadNotes(){
+    imageList.innerHTML=''; pdfList.innerHTML='';
+    // images
+    const imgs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.bound([details.scope, details.id, 'image'], [details.scope, details.id, 'image']));
+    imgs.sort((a,b)=>b.id-a.id);
+    for(const r of imgs){
+      const pages = await getAllByIndex('image_pages','by_note', IDBKeyRange.only(r.id));
+      pages.sort((a,b)=>a.page-b.page);
+      const firstPath = (pages[0]?.path) || r.path;
+      const prevBlob = firstPath ? await readBlob(firstPath).catch(()=>null) : null;
+      const prevURL  = prevBlob ? URL.createObjectURL(prevBlob) : '';
+      const card = document.createElement('div'); card.className='card'; card.dataset.noteid=r.id;
+      card.innerHTML = `
+        ${prevURL?`<img class="preview" src="${prevURL}" alt="${escHTML(r.title||'image')}">`:`<div class="small">Missing image</div>`}
+        <input type="text" value="${escHTML(r.title||'')}" placeholder="Caption" class="cap" style="margin-top:6px"/>
+        <div class="row" style="margin-top:6px">
+          <button class="ghost slim" data-act="save-cap" data-id="${r.id}">Save</button>
+          <button class="warn slim" data-act="del-imgnote" data-id="${r.id}">Delete</button>
+        </div>
+        <div class="row" style="margin-top:6px;align-items:flex-start">
+          <label class="filelabel slim" for="pages-${r.id}">+ Pages</label>
+          <input id="pages-${r.id}" type="file" accept="image/*" multiple data-act="add-pages" data-id="${r.id}"/>
+          <div class="thumbs" id="thumbs-${r.id}"></div>
+        </div>`;
+      imageList.appendChild(card);
+
+      const thumbs = card.querySelector(`#thumbs-${r.id}`);
+      for(const p of pages){
+        const b = await readBlob(p.path).catch(()=>null);
+        const u = b ? URL.createObjectURL(b) : '';
+        const t = document.createElement('img');
+        t.src = u; t.dataset.note = r.id; t.dataset.page = p.page;
+        thumbs.appendChild(t);
+      }
+      if(prevURL) card.querySelector('.preview').addEventListener('click', ()=>openLightboxForNote(r.id, 1));
+    }
+
+    // pdfs
+    const pdfs = await getAllByIndex('notes','by_scope_kind', IDBKeyRange.bound([details.scope, details.id, 'pdf'], [details.scope, details.id, 'pdf']));
+    pdfs.sort((a,b)=>b.id-a.id);
+    for(const r of pdfs){
+      const row=document.createElement('div'); row.className='card';
+      row.innerHTML=`
+        <div class="row" style="justify-content:space-between">
+          <input type="text" class="pdftitle" value="${escHTML(r.title||'PDF')}"/>
+          <button class="ghost slim" data-act="save-pdf" data-id="${r.id}">Save</button>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <input type="url" class="pdfurl" value="${escHTML(r.url||'')}"/>
+          <a class="link" href="${r.url||'#'}" target="_blank" rel="noopener">Open</a>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <button class="warn slim" data-act="del-pdf" data-id="${r.id}">Delete</button>
+        </div>`;
+      pdfList.appendChild(row);
+    }
+  }
+
+  imageList.addEventListener('change', async (e)=>{
+    const fi = e.target.closest('input[type=file][data-act="add-pages"]');
+    if(!fi) return;
+    const noteId = Number(fi.dataset.id);
+    let next = await nextPageNum(noteId);
+    for(const f of [...fi.files]){
+      const ext=(f.name.split('.').pop()||'png').toLowerCase();
+      const id=crypto.randomUUID();
+      const path=`/images/n${noteId}/${id}.${ext}`;
+      await writeBlob(path,f);
+      await add('image_pages', {note_id:noteId, page:next++, path, created_at:Date.now()});
+    }
+    fi.value=''; loadNotes();
+  });
+
+  imageList.addEventListener('click', async (e)=>{
+    const btn = e.target.closest('button');
+    const card = e.target.closest('.card');
+    if(btn){
+      const id = Number(btn.dataset.id);
+      if(btn.dataset.act==='save-cap'){
+        const cap = card.querySelector('input.cap').value;
+        const note = await get('notes', id); if(!note) return;
+        note.title=cap; await put('notes', note);
+      } else if(btn.dataset.act==='del-imgnote'){
+        if(!confirm('Delete this image note (and all its pages)?')) return;
+        await deleteImageNoteCascade(id); loadNotes();
+      }
+      return;
+    }
+    if(e.target.matches('.thumbs img')){
+      const nId = Number(e.target.dataset.note);
+      const pNo = Number(e.target.dataset.page);
+      openLightboxForNote(nId, pNo);
+    }
+  });
+
+  pdfList.addEventListener('click', async (e)=>{
+    const b=e.target.closest('button'); if(!b) return; const id=Number(b.dataset.id);
+    if(b.dataset.act==='save-pdf'){
+      const row=b.closest('.card');
+      const title=row.querySelector('.pdftitle').value;
+      const url=row.querySelector('.pdfurl').value;
+      const note=await get('notes', id); if(!note) return;
+      note.title=title; note.url=url; await put('notes', note);
+    }else if(b.dataset.act==='del-pdf'){
+      if(!confirm('Delete PDF link?')) return;
+      await del('notes', id); loadNotes();
+    }
+  });
+
+  /* ------------ Lightbox ------------ */
+  const lbEl = document.getElementById('lightbox');
+  const lbStack = document.getElementById('lbStack');
+  const lbClose = lbEl.querySelector('.lightbox-close');
+  const lbVP = lbEl.querySelector('.viewport');
+  let lbZoom = 1;
+
+  function lbUpdateZoom() {
+    if(lbZoom===1){ lbEl.classList.remove('zoomed'); lbStack.style.setProperty('--z','1'); lbVP.scrollTop=lbVP.scrollLeft=0; }
+    else { lbEl.classList.add('zoomed'); lbStack.style.setProperty('--z', String(lbZoom)); }
+  }
+  function lbCloseAll(){ lbEl.classList.remove('show','zoomed'); lbEl.setAttribute('aria-hidden','true'); lbStack.innerHTML=''; lbZoom=1; }
+  lbClose.addEventListener('click', ()=>{ if(lbZoom>1){ lbZoom=1; lbUpdateZoom(); } else lbCloseAll(); });
+  lbEl.addEventListener('click', (e)=>{ if(e.target===lbEl) lbCloseAll(); });
+  lbVP.addEventListener('click', (e)=>{ if(e.target===lbVP) lbCloseAll(); });
+  document.addEventListener('keydown', (e)=>{ if(e.key==='Escape') lbCloseAll(); });
+
+  async function openLightboxForNote(noteId, startPage=1){
+    const pages = await getAllByIndex('image_pages','by_note', IDBKeyRange.only(noteId));
+    pages.sort((a,b)=>a.page-b.page);
+    if(!pages.length){
+      const head = await get('notes', noteId);
+      if(!head?.path) return;
+      pages.push({page:1,path:head.path});
+    }
+    lbStack.innerHTML='';
+    for(const p of pages){
+      const b = await readBlob(p.path).catch(()=>null);
+      if(!b) continue; const u = URL.createObjectURL(b);
+      const im = document.createElement('img'); im.src=u; im.alt=`image · p${p.page}`; im.id=`p${p.page}`;
+      lbStack.appendChild(im);
+    }
+    lbEl.classList.add('show'); lbEl.setAttribute('aria-hidden','false'); lbZoom=1; lbUpdateZoom();
+    const tgt = document.getElementById(`p${startPage}`);
+    if(tgt) tgt.scrollIntoView({block:'start', behavior:'instant'});
+  }
+
+  let lastTap=0, tapTimer=null;
+  lbStack.addEventListener('click', ()=>{
+    const now=Date.now();
+    if(now-lastTap<300){ lbZoom = (lbZoom===1? 2.2 : 1); lbUpdateZoom(); lastTap=0; clearTimeout(tapTimer); tapTimer=null; }
+    else { lastTap=now; tapTimer=setTimeout(()=>{tapTimer=null;},320); }
+  });
+  lbStack.addEventListener('gesturestart', e=>{ e.preventDefault(); });
+  lbStack.addEventListener('gesturechange', e=>{ e.preventDefault(); lbZoom=Math.min(6,Math.max(1,e.scale)); lbUpdateZoom(); });
+  lbStack.addEventListener('gestureend', e=>{ e.preventDefault(); });
+
+  /* ------------ Boot ------------ */
+  // seed: create a first subject if empty (optional)
+  if((await getAll('subjects')).length===0){
+    await add('subjects', {name:'New Subject', created_at:Date.now()});
+  }
+  await loadTree();
+
+  // Expose small API to add a subject via console if you want:
+  window._kv_addSubject = async (name)=>{ await add('subjects',{name,created_at:Date.now()}); loadTree(); };
+})();
+</script>
+</body>
+</html>
